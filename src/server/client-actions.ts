@@ -17,7 +17,7 @@ export async function createClient(fd: FormData) {
     // Блокировка строки бизнеса: параллельные добавления выстраиваются в очередь, лимит тарифа не обойти
     await tx.$queryRaw`SELECT "id" FROM "Business" WHERE "id" = ${ctx.businessId} FOR UPDATE`;
     const count = await tx.client.count({ where: { businessId: ctx.businessId } });
-    if (!canAddClient(ctx.plan, count)) return { error: "planLimit" as const };
+    if (!canAddClient(ctx.plan, count)) return { ok: false as const, error: "planLimit" as const };
     const c = await tx.client.create({
       data: {
         businessId: ctx.businessId,
@@ -29,10 +29,10 @@ export async function createClient(fd: FormData) {
         consentAt: d.consent ? new Date() : null,
       },
     });
-    return { id: c.id };
+   return { ok: true as const, id: c.id };
   });
 
-  if ("error" in result) fail("/clients/new", result.error);
+  if (!result.ok) fail("/clients/new", result.error);
   revalidatePath("/clients");
   redirect(`/clients/${result.id}?ok=1`);
 }
