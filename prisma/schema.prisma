@@ -1,0 +1,290 @@
+// MASTER PRO — схема БД (PostgreSQL)
+// Правила:
+//  - все суммы в тенге, целые числа (без float)
+//  - все бизнес-данные содержат businessId
+//  - связи между бизнес-сущностями — составные внешние ключи (id, businessId),
+//    чтобы БД не позволяла связать данные разных бизнесов
+//  - выручка считается ТОЛЬКО по таблице Payment
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Language {
+  RU
+  KK
+}
+
+enum AppointmentStatus {
+  PENDING   // ожидает подтверждения
+  CONFIRMED // подтверждена
+  COMPLETED // выполнена
+  CANCELLED // отменена
+  NO_SHOW   // клиент не пришёл
+}
+
+enum PaymentType {
+  PREPAYMENT      // предоплата
+  FINAL           // окончательный расчёт
+  REFUND          // возврат (amount < 0)
+  ADDITIONAL_SALE // дополнительная продажа
+  OTHER_INCOME    // прочие поступления
+}
+
+enum ExpenseCategory {
+  RENT
+  MATERIALS
+  EQUIPMENT
+  ADVERTISING
+  UTILITIES
+  SALARY
+  OTHER
+}
+
+enum SubscriptionPlan {
+  START
+  PRO
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum BillingPeriod {
+  MONTHLY
+  YEARLY
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  phone        String?
+  language     Language @default(RU)
+  timezone     String   @default("Asia/Almaty")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  businesses  Business[]
+  resetTokens PasswordResetToken[]
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique // хранится хеш, не сам токен
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Business {
+  id                   String   @id @default(cuid())
+  ownerId              String
+  name                 String
+  city                 String?
+  phone                String?
+  photoUrl             String?
+  currency             String   @default("KZT")
+  notificationSettings Json     @default("{}")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  clients      Client[]
+  clientPhotos ClientPhoto[]
+  services     Service[]
+  appointments Appointment[]
+  payments     Payment[]
+  expenses     Expense[]
+  workDays     WorkDay[]
+  workBreaks   WorkBreak[]
+  daysOff      DayOff[]
+  subscription Subscription?
+
+  @@index([ownerId])
+}
+
+// График работы: weekday 1..7 (пн..вс), время "HH:mm" в часовом поясе пользователя
+model WorkDay {
+  id         String  @id @default(cuid())
+  businessId String
+  weekday    Int
+  isWorking  Boolean @default(true)
+  startTime  String  @default("10:00")
+  endTime    String  @default("19:00")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, weekday])
+}
+
+model WorkBreak {
+  id         String @id @default(cuid())
+  businessId String
+  weekday    Int
+  startTime  String
+  endTime    String
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, weekday])
+}
+
+// Отдельные выходные / отпуск
+model DayOff {
+  id         String   @id @default(cuid())
+  businessId String
+  date       DateTime @db.Date
+  reason     String?
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, date])
+}
+
+model Client {
+  id               String    @id @default(cuid())
+  businessId       String
+  name             String
+  phone            String
+  birthday         DateTime? @db.Date
+  notes            String?
+  preferences      String?
+  consentAt        DateTime? // согласие на обработку персональных данных
+  consentRevokedAt DateTime? // отзыв согласия
+  lastVisitAt      DateTime? // кэш: обновляется при завершении записи
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+  photos       ClientPhoto[]
+
+  @@unique([id, businessId])
+  @@index([businessId, name])
+  @@index([businessId, phone])
+  @@index([businessId, lastVisitAt])
+}
+
+model ClientPhoto {
+  id          String   @id @default(cuid())
+  businessId  String
+  clientId    String
+  storagePath String // путь в Supabase Storage
+  createdAt   DateTime @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  client   Client   @relation(fields: [clientId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@index([businessId, clientId])
+}
+
+model Service {
+  id           String   @id @default(cuid())
+  businessId   String
+  name         String
+  description  String?
+  category     String?
+  price        Int // тенге
+  materialCost Int      @default(0) // себестоимость материалов, тенге
+  duration     Int // минуты
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@unique([id, businessId])
+  @@index([businessId, isActive])
+}
+
+model Appointment {
+  id           String            @id @default(cuid())
+  businessId   String
+  clientId     String
+  serviceId    String
+  startAt      DateTime          @db.Timestamptz(3)
+  endAt        DateTime          @db.Timestamptz(3)
+  // снимок цены и себестоимости на момент записи: смена цены услуги историю не меняет
+  price        Int
+  materialCost Int               @default(0)
+  discount     Int               @default(0)
+  prepayment   Int               @default(0) // ожидаемая предоплата; фактические деньги — в Payment
+  status       AppointmentStatus @default(PENDING)
+  notes        String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  client   Client    @relation(fields: [clientId, businessId], references: [id, businessId], onDelete: NoAction)
+  service  Service   @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: NoAction)
+  payments Payment[]
+
+  @@unique([id, businessId])
+  @@index([businessId, startAt])
+  @@index([businessId, clientId])
+  @@index([businessId, status])
+}
+
+model Payment {
+  id            String      @id @default(cuid())
+  businessId    String
+  appointmentId String? // null для доп. продаж и прочих поступлений
+  amount        Int // > 0; для REFUND < 0
+  paymentType   PaymentType
+  paymentDate   DateTime    @db.Timestamptz(3)
+  note          String?
+  createdAt     DateTime    @default(now())
+
+  business    Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  appointment Appointment? @relation(fields: [appointmentId, businessId], references: [id, businessId], onDelete: NoAction)
+
+  @@index([businessId, paymentDate])
+  @@index([businessId, appointmentId])
+}
+
+model Expense {
+  id          String          @id @default(cuid())
+  businessId  String
+  category    ExpenseCategory
+  amount      Int
+  date        DateTime        @db.Date
+  description String?
+  createdAt   DateTime        @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, date])
+}
+
+model Subscription {
+  id           String             @id @default(cuid())
+  businessId   String             @unique
+  plan         SubscriptionPlan   @default(START)
+  status       SubscriptionStatus @default(TRIAL)
+  billingPeriod BillingPeriod     @default(MONTHLY)
+  startDate    DateTime
+  endDate      DateTime
+  trialEndsAt  DateTime?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+}
